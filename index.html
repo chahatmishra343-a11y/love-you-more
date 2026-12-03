@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Happy Birthday — 3D Point-Lines Gift</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:pointer}
+
+  /* Minimal floating gift customizer */
+  .gift-ui{
+    position:fixed;top:16px;right:16px;z-index:10;
+    display:flex;flex-direction:column;align-items:flex-end;gap:8px;
+  }
+  .gift-toggle{
+    background:rgba(255,255,255,0.07);
+    border:1px solid rgba(255,215,150,0.22);
+    color:rgba(255,240,220,0.85);
+    padding:7px 13px;border-radius:999px;
+    font-size:12px;letter-spacing:0.04em;cursor:pointer;
+    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+    transition:all .2s ease;
+  }
+  .gift-toggle:hover{background:rgba(255,215,150,0.16);border-color:rgba(255,215,150,0.45)}
+
+  .gift-panel{
+    display:none;flex-direction:column;gap:8px;
+    background:rgba(14,10,12,0.78);
+    border:1px solid rgba(255,215,150,0.22);
+    padding:12px;border-radius:14px;width:220px;
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    box-shadow:0 10px 30px rgba(0,0,0,0.6);
+  }
+  .gift-panel.open{display:flex}
+  .gift-panel label{font-size:11px;color:rgba(255,230,200,0.65);letter-spacing:0.05em;text-transform:uppercase}
+  .gift-panel input{
+    background:rgba(255,255,255,0.08);
+    border:1px solid rgba(255,215,150,0.28);
+    border-radius:8px;padding:8px 10px;
+    color:#fff;font-size:14px;outline:none;width:100%;box-sizing:border-box;
+  }
+  .gift-panel input:focus{border-color:rgba(255,160,190,0.75)}
+  .share-btn{
+    background:linear-gradient(135deg,rgba(245,95,140,0.85),rgba(255,195,75,0.85));
+    border:none;border-radius:8px;padding:8px 10px;
+    color:#14080c;font-weight:600;font-size:12px;cursor:pointer;
+    transition:opacity .2s ease;
+  }
+  .share-btn:hover{opacity:0.92}
+
+  /* Subtle creator watermark at the bottom */
+  .watermark{
+    position:fixed;bottom:14px;left:50%;transform:translateX(-50%);
+    z-index:5;pointer-events:none;user-select:none;
+    font-size:11px;letter-spacing:0.22em;text-transform:lowercase;
+    color:rgba(255,235,215,0.24);
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="gift-ui">
+  <button class="gift-toggle" id="toggleBtn" type="button">✎ Personalize Name</button>
+  <div class="gift-panel" id="giftPanel">
+    <label for="nameInput">Recipient's Name</label>
+    <input id="nameInput" type="text" maxlength="16" placeholder="Enter name..." autocomplete="off">
+    <button class="share-btn" id="copyBtn" type="button">Copy Gift Link</button>
+  </div>
+</div>
+
+<div class="watermark">chahatmishra</div>
+
+<script>
+const SUBTITLE = "HAPPY BIRTHDAY";
+const params = new URLSearchParams(window.location.search);
+let recipientName = (params.get('to') || params.get('name') || "YOU").trim().slice(0, 16) || "YOU";
+
+const TAU = Math.PI * 2;
+const cv = document.getElementById('gl');
+const gl = cv.getContext('webgl', { antialias: true, alpha: false, preserveDrawingBuffer: true });
+
+let _s = 20261203;
+function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296; }
+const rnd = (a, b) => a + rand() * (b - a);
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const LIGHT = norm([-0.34, 0.56, 0.75]);
+
+const CAKE_PTS = [], CONN = [], DUST = [];
+let TEXT_PTS = [], TEXT_LINES = [];
+const surfSamples = [];
+
+// flag: 0 = cake/stand, 1 = flickering flame, 2 = floating sparkles, 3 = floating 3D text
+function put(arr, p, c, v, seed, flag) {
+  arr.push(p[0], p[1], p[2], c[0], c[1], c[2], v[0], v[1], v[2], seed, flag);
+}
+
+const C = {
+  velvetDeep: [0.46, 0.05, 0.16],
+  velvetRose: [0.84, 0.18, 0.38],
+  velvetSoft: [0.96, 0.45, 0.60],
+  creamBase:  [0.95, 0.84, 0.74],
+  creamLight: [1.00, 0.95, 0.90],
+  blushCream: [0.98, 0.66, 0.74],
+  dripChoc:   [0.24, 0.08, 0.05],
+  dripRose:   [0.92, 0.36, 0.52],
+  gold:       [1.00, 0.80, 0.24],
+  goldBright: [1.00, 0.94, 0.58],
+  pearl:      [1.00, 0.97, 0.94],
+  standDark:  [0.42, 0.30, 0.22],
+  standGold:  [0.88, 0.68, 0.34],
+  candleIvory:[0.98, 0.92, 0.84],
+  candlePink: [0.96, 0.34, 0.54],
+  flameCore:  [0.75, 0.92, 1.00],
+  flameMid:   [1.00, 0.82, 0.22],
+  flameTip:   [1.00, 0.36, 0.06],
+};
+
+const FONT = {
+  ' ': [],
+  A: [[[0,0],[0.5,1],[1,0]], [[0.2,0.38],[0.8,0.38]]],
+  B: [[[0,0],[0,1],[0.68,1],[0.95,0.85],[0.95,0.65],[0.68,0.5],[0,0.5]], [[0.68,0.5],[1,0.35],[1,0.15],[0.68,0],[0,0]]],
+  C: [[[1,0.82],[0.75,1],[0.25,1],[0,0.75],[0,0.25],[0.25,0],[0.75,0],[1,0.18]]],
+  D: [[[0,0],[0,1],[0.62,1],[1,0.72],[1,0.28],[0.62,0],[0,0]]],
+  E: [[[1,1],[0,1],[0,0],[1,0]], [[0,0.5],[0.78,0.5]]],
+  F: [[[0,0],[0,1],[1,1]], [[0,0.52],[0.75,0.52]]],
+  G: [[[1,0.82],[0.75,1],[0.25,1],[0,0.75],[0,0.25],[0.25,0],[0.85,0],[1,0.2],[1,0.48],[0.55,0.48]]],
+  H: [[[0,0],[0,1]], [[1,0],[1,1]], [[0,0.5],[1,0.5]]],
+  I: [[[0.2,1],[0.8,1]], [[0.5,0],[0.5,1]], [[0.2,0],[0.8,0]]],
+  J: [[[0.2,1],[0.85,1]], [[0.65,1],[0.65,0.22],[0.42,0],[0.18,0],[0,0.22]]],
+  K: [[[0,0],[0,1]], [[1,1],[0.1,0.48],[1,0]]],
+  L: [[[0,1],[0,0],[0.95,0]]],
+  M: [[[0,0],[0,1],[0.5,0.38],[1,1],[1,0]]],
+  N: [[[0,0],[0,1],[1,0],[1,1]]],
+  O: [[[0.25,1],[0.75,1],[1,0.75],[1,0.25],[0.75,0],[0.25,0],[0,0.25],[0,0.75],[0.25,1]]],
+  P: [[[0,0],[0,1],[0.72,1],[1,0.82],[1,0.68],[0.72,0.5],[0,0.5]]],
+  Q: [[[0.25,1],[0.75,1],[1,0.75],[1,0.25],[0.75,0],[0.25,0],[0,0.25],[0,0.75],[0.25,1]], [[0.62,0.32],[1.05,-0.06]]],
+  R: [[[0,0],[0,1],[0.72,1],[1,0.82],[1,0.68],[0.72,0.5],[0,0.5]], [[0.55,0.5],[1,0]]],
+  S: [[[0.95,0.84],[0.72,1],[0.25,1],[0.02,0.82],[0.05,0.62],[0.95,0.38],[0.98,0.18],[0.72,0],[0.25,0],[0.02,0.18]]],
+  T: [[[0,1],[1,1]], [[0.5,0],[0.5,1]]],
+  U: [[[0,1],[0,0.25],[0.25,0],[0.75,0],[1,0.25],[1,1]]],
+  V: [[[0,1],[0.5,0],[1,1]]],
+  W: [[[0,1],[0.25,0],[0.5,0.58],[0.75,0],[1,1]]],
+  X: [[[0,1],[1,0]], [[1,1],[0,0]]],
+  Y: [[[0,1],[0.5,0.5],[1,1]], [[0.5,0.5],[0.5,0]]],
+  Z: [[[0,1],[1,1],[0,0],[1,0]]],
+  '0': [[[0.25,1],[0.75,1],[1,0.75],[1,0.25],[0.75,0],[0.25,0],[0,0.25],[0,0.75],[0.25,1]]],
+  '1': [[[0.25,0.8],[0.5,1],[0.5,0]], [[0.2,0],[0.8,0]]],
+  '2': [[[0.1,0.78],[0.32,1],[0.72,1],[0.95,0.78],[0.9,0.55],[0.05,0],[0.95,0]]],
+  '3': [[[0.1,0.85],[0.35,1],[0.75,1],[0.95,0.78],[0.72,0.52],[0.4,0.52]], [[0.72,0.52],[0.98,0.26],[0.75,0],[0.3,0],[0.08,0.16]]],
+  '4': [[[0.75,0],[0.75,1],[0.05,0.32],[0.98,0.32]]],
+  '5': [[[0.92,1],[0.12,1],[0.1,0.55],[0.72,0.58],[0.96,0.34],[0.75,0],[0.25,0],[0.06,0.16]]],
+  '6': [[[0.85,0.86],[0.62,1],[0.28,1],[0.05,0.72],[0.05,0.24],[0.28,0],[0.74,0],[0.96,0.24],[0.74,0.48],[0.08,0.48]]],
+  '7': [[[0.05,1],[0.95,1],[0.35,0]]],
+  '8': [[[0.3,0.52],[0.1,0.72],[0.3,1],[0.7,1],[0.9,0.72],[0.7,0.52],[0.3,0.52],[0.06,0.26],[0.28,0],[0.72,0],[0.94,0.26],[0.7,0.52]]],
+  '9': [[[0.92,0.52],[0.26,0.52],[0.04,0.76],[0.26,1],[0.72,1],[0.95,0.76],[0.95,0.26],[0.72,0],[0.28,0],[0.12,0.14]]],
+  '!': [[[0.5,1],[0.5,0.3]], [[0.5,0.08],[0.5,0]]],
+  '&': [[[0.95,0],[0.15,0.72],[0.35,1],[0.65,1],[0.78,0.78],[0.1,0.25],[0.35,0],[0.72,0],[0.98,0.32]]],
+  '-': [[[0.15,0.5],[0.85,0.5]]],
+  '.': [[[0.45,0.05],[0.55,0.05]]],
+};
+
+function render3DLine(text, yCenter, charW, charH, spacing, curveZ, archY, colA, colB, density) {
+  const chars = text.toUpperCase().split('');
+  const totalW = chars.length * charW + Math.max(0, chars.length - 1) * spacing;
+  const startX = -totalW * 0.5;
+
+  chars.forEach((ch, idx) => {
+    const strokes = FONT[ch];
+    if (!strokes) return;
+    const x0 = startX + idx * (charW + spacing);
+
+    for (const poly of strokes) {
+      for (let s = 0; s < poly.length - 1; s++) {
+        const a = poly[s], b = poly[s + 1];
+        const segLen = Math.hypot((b[0] - a[0]) * charW, (b[1] - a[1]) * charH);
+        const steps = Math.max(8, Math.round(segLen * density));
+
+        let prevPt = null;
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const lx = x0 + (a[0] + (b[0] - a[0]) * t) * charW;
+          const ly = yCenter + (a[1] + (b[1] - a[1]) * t - 0.5) * charH;
+          const nx = lx / (totalW * 0.55 || 1);
+          const arch = archY * (1 - nx * nx);
+          const z = curveZ * (1 - nx * nx) + 0.14;
+
+          const pLine = [lx, ly + arch, z];
+          if (prevPt) {
+            const lineCol = mix3(colA, colB, 0.5 + 0.5 * Math.sin(nx * 2.5));
+            put(TEXT_LINES, prevPt, lineCol, [0, 0, 0], rand(), 3.0);
+            put(TEXT_LINES, pLine,  lineCol, [0, 0, 0], rand(), 3.0);
+          }
+          prevPt = pLine;
+
+          for (let k = 0; k < 4; k++) {
+            const p = [
+              lx + rnd(-0.015, 0.015),
+              ly + arch + rnd(-0.015, 0.015),
+              z + rnd(-0.022, 0.022)
+            ];
+            let col = mix3(colA, colB, clamp(a[1] + (b[1] - a[1]) * t + rnd(-0.15, 0.15)));
+            if (rand() < 0.08) col = C.goldBright;
+            const sh = rnd(0.86, 1.24);
+            put(TEXT_PTS, p, col.map(v => Math.min(1, v * sh)), [0, 0, 0], rand(), 3.0);
+          }
+        }
+      }
+    }
+  });
+}
+
+function addCakeStand(yTop) {
+  for (let i = 0; i < 6500; i++) {
+    const r = 1.28 * Math.sqrt(rand());
+    const th = rnd(0, TAU);
+    const rim = smooth(1.12, 1.28, r);
+    const y = yTop + 0.035 * rim * Math.sin(rim * Math.PI * 0.8) + rnd(-0.008, 0.008);
+    const p = [r * Math.cos(th), y, r * Math.sin(th)];
+    const n = norm([Math.cos(th) * rim * 0.4, 1.0, Math.sin(th) * rim * 0.4]);
+    const diff = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+    let col = mix3(C.standDark, C.standGold, 0.35 + 0.65 * rim);
+    if (rim > 0.85) col = mix3(col, C.goldBright, 0.5);
+    const sh = (0.35 + 0.82 * diff) * rnd(0.85, 1.15);
+    put(CAKE_PTS, p, col.map(v => Math.min(1, v * sh)), [0, 0, 0], rand(), 0);
+    if (i % 35 === 0) surfSamples.push(p);
+  }
+  for (let i = 0; i < 3800; i++) {
+    const t = rand(), th = rnd(0, TAU);
+    const y = yTop - 0.02 - t * 0.42;
+    const rad = 0.16 + 0.42 * Math.pow(t, 2.4) + 0.035 * Math.sin(t * Math.PI * 3);
+    const n = [Math.cos(th), 0.25, Math.sin(th)];
+    const p = [rad * Math.cos(th), y, rad * Math.sin(th)];
+    const diff = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+    const col = mix3(C.standDark, C.standGold, 0.45 + 0.45 * Math.sin(t * Math.PI));
+    const sh = (0.30 + 0.82 * diff) * rnd(0.84, 1.15);
+    put(CAKE_PTS, p, col.map(v => Math.min(1, v * sh)), [0, 0, 0], rand(), 0);
+  }
+}
+
+function addCakeTier(yBase, radius, height, wallColA, wallColB, topCol, dripCol, nDrips, nPts) {
+  const dripPhase = rnd(0, TAU);
+  const dripHeights = [];
+  for (let d = 0; d < nDrips; d++) dripHeights.push(height * rnd(0.28, 0.78));
+
+  function getDripDrop(th) {
+    const u = ((th - dripPhase) % TAU + TAU) % TAU;
+    const sector = (u / TAU) * nDrips;
+    const idx = Math.floor(sector) % nDrips;
+    const f = sector - Math.floor(sector);
+    const lobe = Math.pow(Math.max(0, Math.sin(f * Math.PI)), 1.65);
+    return 0.06 * height + dripHeights[idx] * lobe;
+  }
+
+  for (let i = 0; i < nPts; i++) {
+    const th = rnd(0, TAU), u = rand();
+    const y = yBase + u * height;
+    const drop = getDripDrop(th);
+    const inDrip = (height - u * height) < drop;
+    const rad = radius + (inDrip ? 0.016 : 0) + rnd(-0.005, 0.005);
+    const n = [Math.cos(th), 0, Math.sin(th)];
+    const p = [rad * Math.cos(th), y, rad * Math.sin(th)];
+
+    let col;
+    if (inDrip) {
+      const edge = smooth(0.0, 0.04, drop - (height - u * height));
+      col = mix3(C.goldBright, dripCol, edge);
+    } else {
+      col = mix3(wallColA, wallColB, smooth(0.0, 1.0, u));
+      const layerStripe = Math.abs(Math.sin(u * Math.PI * 3));
+      col = mix3(col, C.creamLight, (1 - smooth(0.0, 0.08, layerStripe)) * 0.35);
+      if (rand() < 0.03) col = C.goldBright;
+    }
+
+    const diff = Math.max(0, n[0] * LIGHT[0] + n[2] * LIGHT[2]);
+    let sh = (0.36 + 0.80 * diff) * rnd(0.84, 1.16);
+    if (inDrip && rand() < 0.08) sh *= 1.35;
+    put(CAKE_PTS, p, col.map(v => Math.min(1, v * sh)), [0, 0, 0], rand(), 0);
+    if (i % 28 === 0) surfSamples.push(p);
+  }
+
+  const topPts = Math.round(nPts * 0.42);
+  for (let i = 0; i < topPts; i++) {
+    const r = radius * Math.sqrt(rand()), th = rnd(0, TAU);
+    const p = [r * Math.cos(th), yBase + height + rnd(-0.004, 0.004), r * Math.sin(th)];
+    const swirl = 0.5 + 0.5 * Math.sin(r * 18 + th * 2);
+    let col = mix3(topCol, C.creamLight, swirl * 0.55);
+    if (rand() < 0.04) col = C.gold;
+    const sh = (0.55 + 0.45 * LIGHT[1]) * rnd(0.86, 1.14);
+    put(CAKE_PTS, p, col.map(v => Math.min(1, v * sh)), [0, 0, 0], rand(), 0);
+  }
+
+  const nPearls = Math.round(radius * 46);
+  for (let rim = 0; rim < 2; rim++) {
+    const ry = rim === 0 ? yBase + 0.022 : yBase + height + 0.018;
+    const rRad = radius + (rim === 0 ? 0.022 : 0.012);
+    for (let k = 0; k < nPearls; k++) {
+      const th0 = (k / nPearls) * TAU;
+      const cx = rRad * Math.cos(th0), cz = rRad * Math.sin(th0);
+      for (let j = 0; j < 26; j++) {
+        const a = rnd(0, TAU), b = rnd(-1, 1), rr = 0.032 * Math.sqrt(1 - b * b);
+        const p = [cx + rr * Math.cos(a), ry + 0.026 * b, cz + rr * Math.sin(a)];
+        const col = rim === 0 ? C.pearl : mix3(C.creamLight, C.goldBright, 0.35);
+        const sh = rnd(0.82, 1.18);
+        put(CAKE_PTS, p, col.map(v => Math.min(1, v * sh)), [0, 0, 0], rand(), 0);
+      }
+    }
+  }
+}
+
+function addRosettesAndBerries(yTop, radius, count) {
+  for (let i = 0; i < count; i++) {
+    const th = (i / count) * TAU;
+    const cx = radius * Math.cos(th), cz = radius * Math.sin(th);
+    const isBerry = i % 2 === 1;
+    for (let k = 0; k < 95; k++) {
+      const t = k / 95, ang = t * TAU * 3.5;
+      const r = (isBerry ? 0.048 : 0.062) * Math.sqrt(1 - t * 0.85);
+      const h = (isBerry ? 0.075 : 0.065) * t;
+      const p = [
+        cx + r * Math.cos(ang) + rnd(-0.004, 0.004),
+        yTop + h + rnd(-0.004, 0.004),
+        cz + r * Math.sin(ang) + rnd(-0.004, 0.004)
+      ];
+      let col = isBerry
+        ? mix3(C.velvetDeep, C.velvetSoft, t * 0.8 + rand() * 0.2)
+        : mix3(C.blushCream, C.creamLight, t);
+      if (t > 0.85) col = C.goldBright;
+      put(CAKE_PTS, p, col, [0, 0, 0], rand(), 0);
+    }
+  }
+}
+
+function addCandle(x, yBase, z, height, rad) {
+  for (let i = 0; i < 950; i++) {
+    const t = rand(), th = rnd(0, TAU);
+    const y = yBase + t * height;
+    const p = [x + rad * Math.cos(th), y, z + rad * Math.sin(th)];
+    const stripe = Math.sin(t * 22 + th * 2) > 0;
+    const baseCol = stripe ? C.candlePink : C.candleIvory;
+    const n = [Math.cos(th), 0, Math.sin(th)];
+    const diff = Math.max(0, n[0] * LIGHT[0] + n[2] * LIGHT[2]);
+    const sh = (0.45 + 0.72 * diff) * rnd(0.86, 1.14);
+    put(CAKE_PTS, p, baseCol.map(v => Math.min(1, v * sh)), [0, 0, 0], rand(), 0);
+  }
+
+  const yTop = yBase + height;
+  for (let i = 0; i < 60; i++) {
+    const t = i / 60;
+    put(CAKE_PTS, [x + rnd(-0.002, 0.002), yTop + t * 0.045, z + rnd(-0.002, 0.002)], [0.18, 0.12, 0.10], [0, 0, 0], rand(), 0);
+  }
+
+  const flameBaseY = yTop + 0.04;
+  for (let i = 0; i < 380; i++) {
+    const u = Math.pow(rand(), 0.75);
+    const profile = Math.sin(Math.PI * Math.pow(u, 0.62)) * (1 - 0.35 * u);
+    const r = 0.036 * profile * Math.sqrt(rand());
+    const th = rnd(0, TAU);
+    const h = 0.17 * u;
+    const p = [x + r * Math.cos(th), flameBaseY + h, z + r * Math.sin(th)];
+
+    let col;
+    if (u < 0.25) col = mix3(C.flameCore, C.flameMid, u / 0.25);
+    else if (u < 0.72) col = mix3(C.flameMid, C.flameTip, (u - 0.25) / 0.47);
+    else col = C.flameTip;
+
+    const flicker = [rnd(-0.025, 0.025) * u, 0.035 * u, rnd(-0.025, 0.025) * u];
+    put(CAKE_PTS, p, col, flicker, rand(), 1.0);
+  }
+}
+
+let cakeTopY = 0;
+function buildCakeScene() {
+  const standY = -1.08;
+  addCakeStand(standY);
+
+  const bH = 0.56, bR = 0.96;
+  addCakeTier(standY + 0.01, bR, bH, C.velvetDeep, C.velvetRose, C.blushCream, C.dripChoc, 18, 17500);
+
+  const tY = standY + 0.01 + bH;
+  const tH = 0.46, tR = 0.62;
+  addCakeTier(tY, tR, tH, C.blushCream, C.creamBase, C.creamLight, C.dripRose, 14, 12500);
+
+  cakeTopY = tY + tH;
+  addRosettesAndBerries(cakeTopY + 0.01, tR * 0.84, 12);
+
+  const nCandles = 5;
+  for (let i = 0; i < nCandles; i++) {
+    const frac = (i / (nCandles - 1)) - 0.5;
+    const ang = frac * 1.65;
+    const r = tR * 0.44;
+    const cx = r * Math.sin(ang);
+    const cz = r * Math.cos(ang) * 0.55;
+    const h = 0.30 + 0.05 * (1 - Math.abs(frac) * 2);
+    addCandle(cx, cakeTopY, cz, h, 0.022);
+  }
+
+  const bins = new Map(), bh = 0.028;
+  surfSamples.forEach((p, i) => {
+    const k = Math.floor(p[1] / bh);
+    if (!bins.has(k)) bins.set(k, []);
+    bins.get(k).push(i);
+  });
+  let made = 0, guard = 0;
+  while (made < 4800 && guard++ < 200000) {
+    const a = surfSamples[rand() * surfSamples.length | 0];
+    const row = bins.get(Math.floor(a[1] / bh) + (rand() * 3 | 0) - 1);
+    if (!row) continue;
+    const b = surfSamples[row[rand() * row.length | 0]], dx = Math.abs(a[0] - b[0]);
+    if (dx < 0.25 || dx > 1.35) continue;
+    const z = Math.min(a[2], b[2]) - rnd(0.24, 0.55), g = rnd(0.32, 0.90);
+    const col = [g, g * 0.82, g * 0.68];
+    put(CONN, [a[0], a[1], z], col, [0, 0, 0], rand(), 0);
+    put(CONN, [b[0], b[1], z], col, [0, 0, 0], rand(), 0);
+    made++;
+  }
+
+  for (let i = 0; i < 1200; i++) {
+    const p = [rnd(-1.85, 1.85), rnd(-1.55, 1.85), rnd(-1.1, 1.1)];
+    const drift = [rnd(-0.07, 0.07), rnd(0.06, 0.18), rnd(-0.07, 0.07)];
+    const col = rand() < 0.6 ? mix3(C.gold, C.goldBright, rand()) : mix3(C.velvetSoft, C.creamLight, rand());
+    put(DUST, p, col, drift, rand(), 2.0);
+  }
+}
+buildCakeScene();
+
+const VS = `
+attribute vec3 aPos, aCol, aVec; attribute vec2 aSF;
+uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uPulse;
+varying vec4 vC;
+
+vec3 flow(vec3 p, float t){
+  return vec3(
+    sin(p.y*1.8 + t*0.52) + 0.5*sin(p.z*2.9 + p.x*1.2 + t*0.35),
+    sin(p.x*2.1 + t*0.45 + 1.5) + 0.5*sin(p.z*2.5 - t*0.39 + p.y*0.8),
+    sin(p.x*2.7 + p.y*1.0 + t*0.41) + 0.5*sin(p.y*2.3 - t*0.48));
+}
+
+void main(){
+  float s = aSF.x, flag = aSF.y;
+  float isFlame = step(0.5, flag) * step(flag, 1.5);
+  float isDust  = step(1.5, flag) * step(flag, 2.5);
+  float isText  = step(2.5, flag);
+
+  vec3 p = aPos;
+
+  float bodyMask = 1.0 - isFlame - isDust - isText;
+  p += bodyMask * (0.016 * flow(p, uT) + 0.0025 * vec3(sin(uT*2.2 + s*90.0), cos(uT*2.7 + s*70.0), sin(uT*1.6 + s*50.0)));
+
+  p += isText * vec3(
+    0.012 * sin(uT * 1.1 + p.x * 1.6),
+    0.032 * sin(uT * 1.45 + p.x * 1.4) + 0.003 * cos(uT * 3.0 + s * 60.0),
+    0.014 * cos(uT * 1.2 + p.x * 1.5)
+  );
+
+  vec3 flameMotion = vec3(
+    aVec.x * (1.2 + 0.9 * sin(uT * 9.5 + s * 43.0)) + 0.012 * sin(uT * 6.2 + p.x * 8.0),
+    aVec.y * (0.6 + 0.8 * sin(uT * 11.3 + s * 67.0)),
+    aVec.z * (1.2 + 0.9 * cos(uT * 8.7 + s * 51.0))
+  );
+  p += isFlame * flameMotion;
+
+  vec3 dustMotion = aVec * sin(uT * 0.8 + s * 31.4) + vec3(
+    0.045 * cos(uT * 0.65 + s * 19.0),
+    0.16  * sin(uT * 0.50 + s * 23.0),
+    0.045 * sin(uT * 0.60 + s * 17.0)
+  );
+  p += isDust * dustMotion;
+
+  float wave = sin(length(p - vec3(0.0, 0.15, 0.0)) * 5.0 - (1.0 - uPulse) * 9.5) * uPulse;
+  p += normalize(p + vec3(0.0, 0.2, 0.3)) * (0.042 * wave);
+
+  vec3 q = uR * p;
+  float w = 6.2 - q.z;
+  gl_Position = vec4(q.x * uF / uAsp, (q.y - 0.08) * uF, (-q.z * 0.15 - uBias) * w, w);
+
+  float twinkle = 1.0 + isDust * (0.4 + 0.6 * sin(uT * 3.4 + s * 53.0)) + isFlame * 0.35;
+  gl_PointSize = uPs * (6.2 / w) * twinkle;
+
+  vec3 col = aCol * (1.0 + 0.38 * max(0.0, wave) + 0.15 * isText * sin(uT * 2.2 - p.x * 2.0));
+  float dustAlpha = 1.0 - isDust * (0.32 + 0.35 * cos(uT * 2.8 + s * 41.0));
+  vC = vec4(col, uAlpha * dustAlpha);
+}`;
+const FS = `precision mediump float; varying vec4 vC; void main(){ gl_FragColor = vC; }`;
+
+function sh(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+const loc = {};
+for (const n of ['aPos', 'aCol', 'aVec', 'aSF']) loc[n] = gl.getAttribLocation(prog, n);
+const U = {};
+for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uPulse']) U[n] = gl.getUniformLocation(prog, n);
+
+function makeBuf(arr, usage = gl.STATIC_DRAW) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), usage);
+  return { b, n: arr.length / 11 };
+}
+
+const B = {
+  cakePts:   makeBuf(CAKE_PTS),
+  conn:      makeBuf(CONN),
+  dust:      makeBuf(DUST),
+  textPts:   makeBuf([], gl.DYNAMIC_DRAW),
+  textLines: makeBuf([], gl.DYNAMIC_DRAW),
+};
+
+function updateBanner(newName) {
+  const clean = (newName || "YOU").trim().slice(0, 16) || "YOU";
+  TEXT_PTS = [];
+  TEXT_LINES = [];
+
+  // Auto-scale name width so short & long partner names fit harmoniously
+  const len = clean.length;
+  const scale = len <= 6 ? 1.0 : Math.max(0.52, 6.2 / len);
+  const charW = 0.235 * scale;
+  const charH = 0.340 * Math.max(0.68, scale);
+  const spacing = 0.075 * scale;
+
+  render3DLine(SUBTITLE, cakeTopY + 1.08, 0.115, 0.175, 0.042, 0.12, 0.10, C.gold, C.creamLight, 75);
+  render3DLine(clean,    cakeTopY + 0.72, charW, charH, spacing, 0.18, 0.08, C.velvetSoft, C.goldBright, 95);
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, B.textPts.b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(TEXT_PTS), gl.DYNAMIC_DRAW);
+  B.textPts.n = TEXT_PTS.length / 11;
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, B.textLines.b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(TEXT_LINES), gl.DYNAMIC_DRAW);
+  B.textLines.n = TEXT_LINES.length / 11;
+
+  document.title = `Happy Birthday ${clean}`;
+}
+updateBanner(recipientName);
+
+// Personalization UI & URL sync
+const toggleBtn = document.getElementById('toggleBtn');
+const giftPanel = document.getElementById('giftPanel');
+const nameInput = document.getElementById('nameInput');
+const copyBtn   = document.getElementById('copyBtn');
+
+nameInput.value = recipientName === "YOU" ? "" : recipientName;
+
+toggleBtn.addEventListener('click', e => {
+  e.stopPropagation();
+  giftPanel.classList.toggle('open');
+  if (giftPanel.classList.contains('open')) nameInput.focus();
+});
+
+giftPanel.addEventListener('pointerdown', e => e.stopPropagation());
+giftPanel.addEventListener('keydown', e => e.stopPropagation());
+
+nameInput.addEventListener('input', () => {
+  const val = nameInput.value.trim();
+  updateBanner(val || "YOU");
+  const url = new URL(window.location.href);
+  if (val) url.searchParams.set('to', val);
+  else url.searchParams.delete('to');
+  window.history.replaceState({}, '', url);
+});
+
+copyBtn.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(window.location.href);
+    copyBtn.textContent = "Gift Link Copied!";
+    setTimeout(() => { copyBtn.textContent = "Copy Gift Link"; }, 1800);
+  } catch {
+    copyBtn.textContent = "Copy URL from Bar";
+    setTimeout(() => { copyBtn.textContent = "Copy Gift Link"; }, 1800);
+  }
+});
+
+function bind(o) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.b);
+  const S = 44;
+  gl.enableVertexAttribArray(loc.aPos); gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, S, 0);
+  gl.enableVertexAttribArray(loc.aCol); gl.vertexAttribPointer(loc.aCol, 3, gl.FLOAT, false, S, 12);
+  gl.enableVertexAttribArray(loc.aVec); gl.vertexAttribPointer(loc.aVec, 3, gl.FLOAT, false, S, 24);
+  gl.enableVertexAttribArray(loc.aSF);  gl.vertexAttribPointer(loc.aSF,  2, gl.FLOAT, false, S, 36);
+}
+
+let W, H, DPR;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  gl.viewport(0, 0, cv.width, cv.height);
+}
+addEventListener('resize', resize);
+resize();
+
+const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
+let pulse = 0;
+addEventListener('pointermove', e => {
+  mouse.tx = e.clientX / W * 2 - 1;
+  mouse.ty = e.clientY / H * 2 - 1;
+});
+addEventListener('pointerdown', e => {
+  mouse.tx = e.clientX / W * 2 - 1;
+  mouse.ty = e.clientY / H * 2 - 1;
+  pulse = 1.0;
+});
+
+let paused = false, t = 0, last = performance.now();
+addEventListener('keydown', e => { if (e.key === ' ') { paused = !paused; e.preventDefault(); } });
+
+function frameLoop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!paused) {
+    t += dt;
+    pulse = Math.max(0, pulse - dt * 0.72);
+  }
+  mouse.x += (mouse.tx - mouse.x) * 0.05;
+  mouse.y += (mouse.ty - mouse.y) * 0.05;
+
+  const ay = Math.sin(t * 0.25) * 0.14 + mouse.x * 0.34;
+  const ax = 0.14 + Math.sin(t * 0.18 + 1) * 0.04 + mouse.y * 0.20;
+  const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+  const R = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
+  const asp = cv.width / cv.height;
+
+  gl.depthMask(true);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+
+  gl.uniformMatrix3fv(U.uR, false, R);
+  gl.uniform1f(U.uT, t);
+  gl.uniform1f(U.uAsp, asp);
+  gl.uniform1f(U.uF, Math.min(6.2 / 2.15, 6.2 * asp / 1.95));
+  gl.uniform1f(U.uPs, Math.max(1.6, Math.min(cv.height, cv.width * 1.2) / 900 * 2.45));
+  gl.uniform1f(U.uPulse, pulse);
+
+  // 1. Cake, stand, candles, flames & dynamic 3D recipient name points
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+  gl.uniform1f(U.uAlpha, 1.0);
+  gl.uniform1f(U.uBias, 0.0);
+  bind(B.cakePts);
+  gl.drawArrays(gl.POINTS, 0, B.cakePts.n);
+
+  if (B.textPts.n > 0) {
+    bind(B.textPts);
+    gl.drawArrays(gl.POINTS, 0, B.textPts.n);
+  }
+
+  // 2. Constellation threads, glowing 3D name wireframe & floating sparkles
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+
+  gl.uniform1f(U.uAlpha, 0.16);
+  bind(B.conn);
+  gl.drawArrays(gl.LINES, 0, B.conn.n);
+
+  if (B.textLines.n > 0) {
+    gl.uniform1f(U.uAlpha, 0.85);
+    gl.uniform1f(U.uBias, 0.003);
+    bind(B.textLines);
+    gl.drawArrays(gl.LINES, 0, B.textLines.n);
+  }
+
+  gl.uniform1f(U.uAlpha, 0.88);
+  gl.uniform1f(U.uBias, 0.002);
+  bind(B.dust);
+  gl.drawArrays(gl.POINTS, 0, B.dust.n);
+
+  requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
+</script>
+</body>
+</html>
